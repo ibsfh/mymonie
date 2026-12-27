@@ -1,4 +1,4 @@
-import { calc, METHODS, DEFAULT_LIST, num, enoughForMVR, migrateAll, newMonth, mergeMonths, todos, readPayslip } from './core.js';
+import { ACCOUNTS, asPaid, balances, setBalance, money, period, calc, METHODS, DEFAULT_LIST, num, enoughForMVR, migrateAll, newMonth, mergeMonths, todos, readPayslip } from './core.js';
 import { db, userId, signIn, signOut } from './auth.js';
 
 // Tried in order: Google retires model names over time.
@@ -23,7 +23,8 @@ let data = recall('mm_data', {}), list = recall('mm_postfixed', null) || DEFAULT
 if (Object.keys(data).length && !localStorage.getItem('mm_backup_v7')) store('mm_backup_v7', { data, postFixed: list });
 ({ data, list } = migrateAll(data, list));
 let listEdited = recall('mm_list_edited', false);
-let key = keyOf(new Date()), tab = 'home', front = 0, draft = null;
+const today = () => keyOf(new Date());
+let key = period(data, today()), wandered = false, tab = 'home', front = 0, draft = null;
 
 const keys = () => Object.keys(data).filter(k => !data[k].del).sort();
 const fresh = k => { const p = keys().filter(x => x < k).pop(); return newMonth(data[p], list); };
@@ -98,42 +99,52 @@ function digits(el, text, unit = '') {
 })();
 
 // ── Home ──
-const CARDS = {
-  exchange: { name: 'Exchange with sister', c: '#0a7f86', step: 3 },
-  paypal:   { name: 'PayPal',          c: '#2b46b0', step: 0 },
-  apple:    { name: 'Apple gift card', c: '#59616d', step: 1 },
-  usdcard:  { name: 'USD card',        c: '#6b3fa0', step: 0 },
-  mom:      { name: 'Mom',             c: '#b52b58', step: 1 },
-  room:     { name: 'Room clean',      c: '#a9500f', step: 1 },
-  savings:  { name: 'Savings',         c: '#2c7440', step: 1 },
-};
+const COLORS = { bmlusd: '#b0243c', bmlmvr: '#a9500f', mibusd: '#2b46b0', mibmvr: '#0a7f86' };
+const cash = (n, cur) => cur === 'MVR' ? mvr(n) : usd(n);
+const isMvr = s => !METHODS[s.method].usd;
+const bank = a => a === 'mibusd' ? 'MIB USD, for PayPal' : ACCOUNTS[a].name;
 function cardsFor(m) {
-  const r = calc(m), names = k => m.subs.filter(s => !s.off && s.method === k && num(s.amount)).map(s => s.name).join(', ');
-  const sub = { exchange: `You receive ${mvr(r.received)}`, paypal: names('paypal'), apple: names('apple') || 'Top up', usdcard: names('usdcard'), mom: 'Every month', room: mvr(r.room * r.rate), savings: 'Stays in USD' };
-  return Object.keys(CARDS).filter(k => r[k] > 0).map(k => ({ k, ...CARDS[k], amount: r[k], sub: sub[k] }));
+  const { now, after } = money(data, key, m);
+  return Object.entries(ACCOUNTS).map(([k, { cur }]) => ({
+    k, c: COLORS[k], name: bank(k),
+    amount: now[k] === null ? 'Add balance' : cash(now[k], cur),
+    sub: now[k] === null ? 'See what each account holds' : after[k] < -.004 ? `${cash(-after[k], cur)} short after payments` : `${cash(after[k], cur)} after payments`,
+  }));
 }
+const jobRow = (j, rate) => {
+  const amt = n => { const x = asPaid(j, n, rate); return cash(x.n, x.cur); }, part = j.paid > 0 && !j.done;
+  const where = !j.from ? 'Apple gift card' : j.to ? `${ACCOUNTS[j.from].name} to ${ACCOUNTS[j.to].name}` : j.sub && j.from === 'mibusd' ? 'PayPal, MIB USD' : ACCOUNTS[j.from].name;
+  return `<button class="row" data-act="job" data-v="${esc(j.id)}" data-amt="${j.amount}" aria-pressed="${j.done}"><span class="tick">${icon('check')}</span><span class="t">${esc(j.text)}<small>${where}${part ? `, ${amt(j.paid)} already done` : ''}</small></span><span class="v">${amt(part ? j.left : j.amount)}</span></button>`;
+};
+const jobList = (title, jobs, rate) => jobs.length ? `<section><div class="head"><h2>${title}</h2><span class="soft small">${jobs.filter(j => j.done).length} of ${jobs.length} done</span></div><div class="list">${jobs.map(j => jobRow(j, rate)).join('')}</div></section>` : '';
 
 function home(m, r) {
   const has = r.income > 0;
   const acts = !has ? [['income', 'Type it in'], ['slip', 'Add payslip', 1]]
     : !m.planned ? [['income', 'Edit income'], ['plan', 'Plan this month', 1]]
     : [['receipt', 'Scan receipt'], ['spend', 'Add expense', 1]];
-  const cards = has ? cardsFor(m) : [], jobs = has && !m.old ? todos(m) : [];
+  const current = key === period(data, today());
+  const cards = has ? cardsFor(m) : [], jobs = has && m.planned && (!m.old || current) ? todos(m) : [];
+  const { leftUSD, now } = money(data, key, m), late = has && current && today() > key;
   front = Math.min(front, Math.max(cards.length - 1, 0));
   return `<div class="hero" ${has ? '' : 'hidden'}>
-    <p class="soft">Left to spend</p>
+    <p class="soft">Left after all payments</p>
     <div class="big" id="big"></div>
-    <p class="soft">${r.short ? `<span class="bad">USD costs are ${usd(r.short)} over your income</span>` : `and ${usd(r.spendUSD)} in USD`}</p>
+    <p class="soft">${r.short ? `<span class="bad">USD costs are ${usd(r.short)} over your income</span>` : `and ${usd(leftUSD)} in USD`}</p>
     ${has ? `<div class="pills">${acts.map(([a, t, p]) => `<button class="btn ${p ? 'main' : ''}" data-act="${a}">${t}</button>`).join('')}</div>` : ''}
   </div>
   ${has ? '' : `<div class="empty">${icon('doc')}<h2>Add your ${label(key).split(' ')[0]} income</h2><p>Add your payslip and the figures fill in for you. Then you plan the month in four short steps.</p><div class="pills">${acts.map(([a, t, p]) => `<button class="btn ${p ? 'main' : ''}" ${p ? '' : 'style="background:var(--well)"'} data-act="${a}">${t}</button>`).join('')}</div></div>`}
-  ${cards.length ? `<div class="deck" role="group" aria-label="Where your dollars go">${cards.map((c, i) => `<button class="note" data-act="note" data-i="${i}" style="--c:${c.c}"><svg aria-hidden="true"><use href="#rosette"/></svg><b>${c.name}</b><span><span class="amt">${usd(c.amount)}</span><br><span class="for">${esc(c.sub)}</span></span></button>`).join('')}</div>
+  ${late ? `<button class="msg next" data-act="nextpay"><span>Got your ${label(today()).split(' ')[0]} salary?</span><b>Add it</b></button>` : ''}
+  ${has && current && Object.values(now).every(v => v === null) ? `<button class="msg next" data-act="balances"><span>See what each account holds</span><b>Add balances</b></button>` : ''}
+  ${cards.length ? `<div class="deck" role="group" aria-label="Your accounts">${cards.map((c, i) => `<button class="note" data-act="note" data-i="${i}" style="--c:${c.c}"><svg aria-hidden="true"><use href="#rosette"/></svg><b>${c.name}</b><span><span class="amt">${c.amount}</span><br><span class="for">${esc(c.sub)}</span></span></button>`).join('')}</div>
   <div class="dots" aria-hidden="true">${cards.map(() => '<i></i>').join('')}</div>` : ''}
-  ${jobs.length ? `<section><div class="head"><h2>To do</h2><span class="soft small">${jobs.filter(j => j.done).length} of ${jobs.length} done</span></div><div class="list">${jobs.map(j => `<button class="row" data-act="job" data-v="${j.id}" data-amt="${j.amount}" aria-pressed="${j.done}"><span class="tick">${icon('check')}</span><span class="t">${j.text}</span><span class="v">${usd(j.amount)}</span></button>`).join('')}</div></section>` : ''}
+  ${jobList('Transfers and payments', jobs.filter(j => !j.sub), r.rate)}
+  ${jobList('Subscriptions', jobs.filter(j => j.sub), r.rate)}
+  ${jobs.length ? '<div class="pills"><button class="btn" data-act="plan">Edit this month’s plan</button></div>' : ''}
   ${has || m.extras?.length ? `<section><div class="head"><h2>Expenses</h2>${m.extras?.length ? `<span class="soft small">${mvr(r.extras)}</span>` : ''}</div>${expenses(m)}</section>` : ''}`;
 }
 const expenses = m => m.extras?.length
-  ? `<div class="list">${m.extras.map((e, i) => `<button class="row" data-act="spend" data-i="${i}"><span class="t">${esc(e.name || 'Expense')}</span><span class="v">${mvr(num(e.amount))}</span></button>`).join('')}</div>`
+  ? `<div class="list">${m.extras.map((e, i) => `<button class="row" data-act="spend" data-i="${i}"><span class="t">${esc(e.name || 'Expense')}<small>${e.from === 'cash' ? 'Cash' : ACCOUNTS[e.from || 'bmlmvr'].name}</small></span><span class="v">${mvr(num(e.amount))}</span></button>`).join('')}</div>`
   : `<div class="list"><p class="row soft">Nothing added yet. Food, taxis and one-offs go here.</p></div>`;
 
 function fan(deal) {
@@ -177,11 +188,11 @@ function rowsFor(m, r) {
   const subs = m.subs.filter(s => !s.off);
   return {
     income: [row('Salary', usd(r.salary)), row('Pension', usd(-r.pension)), r.otherDed && row('Other deductions', usd(-r.otherDed)), num(m.income?.sc) && row('Service charge', usd(num(m.income.sc))), num(m.income?.friday) && row('Additional', usd(num(m.income.friday))), row('Received', usd(r.income))],
-    usd: [...subs.filter(s => s.method !== 'mvr' && s.method !== 'apple').map(s => row(esc(s.name), usd(num(s.amount)), '', METHODS[s.method].name)),
+    usd: [...subs.filter(s => !isMvr(s) && s.method !== 'apple').map(s => row(esc(s.name), usd(num(s.amount)), '', METHODS[s.method].name)),
       r.apple && row('Apple gift card', usd(r.apple), '', esc(subs.filter(s => s.method === 'apple').map(s => s.name).join(', '))),
       r.mom && row('Mom', usd(r.mom)), r.room && row('Room clean', usd(r.room)), r.savings && row('Savings', usd(r.savings)), row('Total', usd(r.usdOut))],
     exchange: [row('You send', usd(r.exchange)), row('You receive', mvr(r.received), '', `1 USD = ${r.rate} MVR`), r.leftover > .004 && row('Left in USD', usd(r.leftover))],
-    mvr: [row('Loan', mvr(r.loan)), ...subs.filter(s => s.method === 'mvr').map(s => row(esc(s.name), mvr(num(s.amount) * r.rate), '', usd(num(s.amount)))), r.extras && row('Expenses', mvr(r.extras)), row('Total', mvr(r.mvrOut))],
+    mvr: [row('Loan', mvr(r.loan)), ...subs.filter(isMvr).map(s => row(esc(s.name), mvr(num(s.amount) * r.rate), '', `${usd(num(s.amount))}, ${METHODS[s.method].name}`)), r.extras && row('Expenses', mvr(r.extras)), row('Total', mvr(r.mvrOut))],
   };
 }
 function details(m, r) {
@@ -210,7 +221,7 @@ const settings = () => `
   <section><div class="head"><h2>Backup</h2></div><div class="list">${link('Sync now', 'sync')}${link('Export backup', 'export')}${link('Export spreadsheet', 'csv')}${link('Import backup', 'import')}</div></section>
   <section><div class="head"><h2>Account</h2></div><div class="list">${link('Sign out', 'signout')}</div></section>
   <section><div class="head"><h2>Delete</h2></div><div class="list">${link(`Clear ${label(key)}`, 'clear', '', 'bad')}${link('Clear all months', 'clearall', '', 'bad')}</div></section>
-  <p class="small soft" style="text-align:center;margin-top:24px">MyMonie 8.1</p>`;
+  <p class="small soft" style="text-align:center;margin-top:24px">MyMonie 8.2</p>`;
 
 // ── Render ──
 function render(move = true) {
@@ -220,7 +231,7 @@ function render(move = true) {
   view.innerHTML = tab === 'home' ? home(m, r) : tab === 'details' ? details(m, r) : tab === 'history' ? history() : settings();
   const big = $('#big');
   if (big && seen) big.dataset.t = seen;
-  if (tab === 'home') digits(big, (Math.round(r.spendMVR) < 0 ? '−' : '') + Math.abs(Math.round(r.spendMVR)).toLocaleString('en-US'), 'MVR');
+  if (tab === 'home') { const n = Math.round(money(data, key, m).leftMVR); digits(big, (n < 0 ? '−' : '') + Math.abs(n).toLocaleString('en-US'), 'MVR'); }
   if (tab === 'history') digits(big, usd(+big.dataset.kept));
   $$('.tabs button').forEach((b, i) => { const on = b.dataset.v === tab; on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); if (on) $('.tabs').style.setProperty('--t', i); });
   fan(move);
@@ -253,8 +264,16 @@ function drag(dlg, box) {
   g.onpointermove = e => { if (y0 !== null) { dy = Math.max(e.clientY - y0, 0); box.style.transform = `translateY(${dy}px)`; } };
   g.onpointerup = g.onpointercancel = () => { if (y0 === null) return; y0 = null; if (dy > 90) dismiss(dlg); else box.style.transform = ''; };
 }
-let answer = null, scanId = 0;
-function dismiss(dlg) { if (dlg.id === 'ask') { answer?.(false); answer = null; } else scanId++; return close(dlg); }
+let answer = null, scanId = 0, cameFrom = null;
+function dismiss(dlg) {
+  if (dlg.id === 'ask') { answer?.(false); answer = null; } else {
+    scanId++;
+    // Backed out of adding the next salary: return to the month still in use.
+    if (cameFrom && !(calc(month()).income > 0)) { key = cameFrom; render(); }
+    cameFrom = null;
+  }
+  return close(dlg);
+}
 for (const d of [sheet, $('#ask')]) {
   d.addEventListener('cancel', e => { if (e.target === d) { e.preventDefault(); dismiss(d); } });
   d.addEventListener('click', e => e.target === d && dismiss(d));
@@ -317,6 +336,28 @@ function incomeSheet(slip) {
   refresh();
 }
 
+// Accounts an MVR cost can come from.
+const from = (name, on = 'bmlmvr', withCash = true, bind = '') => [['bmlmvr', 'BML MVR'], ['mibmvr', 'MIB MVR'], ...(withCash ? [['cash', 'Cash']] : [])]
+  .map(([k, t]) => `<label><input type="radio" name="${name}" value="${k}" ${bind && `data-bind="${bind}"`} ${(on || 'bmlmvr') === k ? 'checked' : ''}><span>${t}</span></label>`).join('');
+
+// ── Accounts ──
+const shown = n => n === null ? '' : String(Math.round(n * 100) / 100);
+const balanceField = (k, v) => `<label class="field"><span class="t">${bank(k)}</span><span class="money wide"><input type="text" inputmode="decimal" autocomplete="off" data-acct="${k}" data-was="${shown(v)}" placeholder="Not set" value="${shown(v)}">${ACCOUNTS[k].cur}</span></label>`;
+function balancesSheet() {
+  const { now } = money(data, key, draft);
+  open(sheet, { title: 'What is in each account?', note: 'First tick anything you have already paid. Then enter what each bank app shows now. Leave an account blank to skip it.',
+    body: `<div class="list">${Object.keys(ACCOUNTS).map(k => balanceField(k, now[k])).join('')}</div>`, foot: '<button class="btn main" data-act="savebalances">Save balances</button>' });
+}
+function accountSheet(k) {
+  const { now, after } = money(data, key, draft), { cur } = ACCOUNTS[k], r = calc(draft);
+  const inCur = (n, j) => cash(cur === 'MVR' && j.cur === 'USD' ? n * r.rate : n, cur);
+  const wait = todos(draft).filter(j => !j.done && (j.from === k || j.to === k));
+  open(sheet, { title: bank(k), note: `${cash(after[k], cur)} after payments`,
+    body: `<div class="list">${balanceField(k, now[k])}</div><p class="soft small" style="padding:0 4px">If this differs from your bank app, type what the bank shows. MyMonie carries on from there.</p>
+      ${wait.length ? `<h3 style="padding:8px 4px 0">Still to come</h3><div class="list">${wait.map(j => row(esc(j.text), (j.to === k ? '+' : '−') + inCur(j.left, j))).join('')}</div>` : '<div class="msg">Nothing left to pay from this account.</div>'}`,
+    foot: '<button class="btn main" data-act="savebalances">Save balance</button>' });
+}
+
 // ── Monthly plan ──
 const subCard = (s, i) => `<div class="sub ${s.off ? 'off' : ''}" data-sub="${i}"><div class="line"><input type="checkbox" role="switch" class="switch" data-act="subon" ${s.off ? '' : 'checked'} aria-label="Pay for ${esc(s.name)} this month"><span class="t">${esc(s.name)}</span><span class="money"><input type="text" inputmode="decimal" autocomplete="off" data-bind="subs.${i}.amount" value="${s.amount || ''}" placeholder="0" aria-label="${esc(s.name)} amount in USD">USD</span></div>
   <div class="seg" role="radiogroup" aria-label="How you pay for ${esc(s.name)}">${Object.entries(METHODS).map(([k, v]) => `<label><input type="radio" name="how${i}" value="${k}" data-bind="subs.${i}.method" ${s.method === k ? 'checked' : ''}><span>${v.name}</span></label>`).join('')}</div></div>`;
@@ -329,7 +370,7 @@ function planSheet(n) {
     () => ({ title: 'What else leaves in USD?', note: 'These come off before you exchange.',
       body: `<div class="list">${field('Apple gift card', 'deduct.giftCard', { small: '<span data-out="gift"></span>' })}${field('Mom', 'deduct.mom')}${field('Room clean', 'deduct.room')}${field('Savings', 'deduct.savings', { small: 'Stays in USD' })}</div>${left}` }),
     () => ({ title: 'What do you pay in MVR?', note: 'These come out of the MVR your sister sends back.',
-      body: `<div class="list">${field('Loan', 'deduct.loanMVR', { cur: 'MVR' })}${draft.subs.filter(s => !s.off && s.method === 'mvr').map(s => row(esc(s.name), mvr(num(s.amount) * calc(draft).rate))).join('')}${draft.extras?.length ? row('Expenses so far', mvr(calc(draft).extras)) : ''}</div><div class="list">${field('Exchange rate', 'rate', { cur: 'MVR', small: 'For 1 USD' })}</div><p class="soft" style="text-align:center"><b data-out="mvrOut"></b> in MVR costs</p>` }),
+      body: `<div class="list">${field('Loan', 'deduct.loanMVR', { cur: 'MVR' })}<div class="field"><span class="t">Loan paid from</span><div class="seg two" role="radiogroup" aria-label="Loan paid from">${from('loan-from', draft.deduct?.loanFrom, false, 'deduct.loanFrom')}</div></div>${draft.subs.filter(s => !s.off && isMvr(s)).map(s => row(esc(s.name), mvr(num(s.amount) * calc(draft).rate))).join('')}${draft.extras?.length ? row('Expenses so far', mvr(calc(draft).extras)) : ''}</div><div class="list">${field('Exchange rate', 'rate', { cur: 'MVR', small: 'For 1 USD' })}</div><p class="soft" style="text-align:center"><b data-out="mvrOut"></b> in MVR costs</p>` }),
     () => { const r = calc(draft); return { title: 'Exchange this much', note: `You have ${usd(r.available)} after USD costs and savings.`,
       body: `<div class="sum"><label class="sr" for="ex">Amount to exchange in USD</label><input id="ex" type="text" inputmode="decimal" autocomplete="off" value="$${r.exchange}"><p class="soft">You receive</p><div class="big" data-out="received"></div><p data-out="after"></p></div>
       <div class="chips" style="justify-content:center"><button class="chip" data-act="quick" data-v="all">Everything left</button><button class="chip" data-act="quick" data-v="enough">Just enough for MVR costs</button></div><div class="list"><div class="row"><span class="t">You keep in USD</span><span class="v" data-out="keep"></span></div></div>` }; },
@@ -415,7 +456,7 @@ $('#pick-receipt').onchange = e => scan(e.target, 'Reading your receipt', 'This 
 function spendSheet(i, e = i == null ? { name: '', amount: '' } : month().extras[i]) {
   open(sheet, { title: i == null ? 'Add expense' : 'Edit expense', note: label(key),
     body: `<input class="text" id="e-name" placeholder="What was it for?" aria-label="Description" value="${esc(e.name)}"><div class="list"><div class="field"><label class="t" for="e-amt">Amount</label><span class="money"><input id="e-amt" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="${e.amount || ''}"></span></div></div>
-    <div class="seg" style="grid-template-columns:1fr 1fr;margin:0" role="radiogroup" aria-label="Currency">${['MVR', 'USD'].map(c => `<label><input type="radio" name="e-cur" value="${c}" ${(e.cur || 'MVR') === c ? 'checked' : ''}><span>${c}</span></label>`).join('')}</div>`,
+    <div class="seg two" style="margin:0" role="radiogroup" aria-label="Currency">${['MVR', 'USD'].map(c => `<label><input type="radio" name="e-cur" value="${c}" ${(e.cur || 'MVR') === c ? 'checked' : ''}><span>${c}</span></label>`).join('')}</div><div class="seg three" role="radiogroup" aria-label="Paid from">${from('e-from', e.from)}</div>`,
     foot: `${i == null ? '' : `<button class="btn bad" data-act="delspend" data-i="${i}">Delete</button>`}<button class="btn main" data-act="savespend" data-i="${i ?? ''}">${i == null ? 'Add expense' : 'Save expense'}</button>` });
 }
 function recSheet(i, back) {
@@ -442,10 +483,26 @@ $('#pick-backup').onchange = async e => {
 const go = k => { key = k; front = 0; render(); };
 const acts = {
   tab: b => { tab = b.dataset.v; scrollTo(0, 0); render(); },
-  month: b => go(shift(key, +b.dataset.v)),
-  open: b => { tab = 'home'; scrollTo(0, 0); go(b.dataset.v); },
-  note: b => { if ($('.deck').dataset.moved) { $('.deck').dataset.moved = ''; return; } const i = +b.dataset.i; if (i !== front) { front = i; $('.deck').classList.remove('deal'); return fan(); } edit(); planSheet(cardsFor(draft)[i].step); },
-  job: b => { edit(); const id = b.dataset.v, on = b.getAttribute('aria-pressed') !== 'true'; draft.done = { ...draft.done }; if (on) draft.done[id] = +b.dataset.amt; else delete draft.done[id]; commit(); const n = $(`[data-act=job][data-v=${id}]`); n.focus({ preventScroll: true }); if (on) $('.tick', n).classList.add('pop'); },
+  month: b => { wandered = true; go(shift(key, +b.dataset.v)); },
+  open: b => { wandered = true; tab = 'home'; scrollTo(0, 0); go(b.dataset.v); },
+  note: b => { if ($('.deck').dataset.moved) { $('.deck').dataset.moved = ''; return; } const i = +b.dataset.i; if (i !== front) { front = i; $('.deck').classList.remove('deal'); return fan(); }
+    if (key !== period(data, today())) return toast('Balances are updated in the current month');
+    edit(); const k = Object.keys(ACCOUNTS)[i]; if (balances(data, key)[k] === null) balancesSheet(); else accountSheet(k); },
+  balances: () => { edit(); balancesSheet(); },
+  savebalances: () => {
+    // Only accounts you changed, so untouched ones keep following your ticks.
+    for (const f of $$('[data-acct]', sheet)) {
+      const t = f.value.replace(/[, ]/g, ''); if (t === f.dataset.was || t === '') continue;
+      if (!/^-?\d*\.?\d+$/.test(t)) return toast(`Check the ${ACCOUNTS[f.dataset.acct].name} amount`);
+      setBalance(data, key, draft, f.dataset.acct, +t);
+    }
+    commit(); close(); toast('Balances saved');
+  },
+  nextpay: () => { cameFrom = key; key = today(); front = 0; render(); acts.income(); },
+  job: b => { edit(); const id = b.dataset.v, on = b.getAttribute('aria-pressed') !== 'true'; draft.done = { ...draft.done }; if (on) draft.done[id] = +b.dataset.amt; else delete draft.done[id];
+    // Once dollars are sent, later plan changes must not alter the amount sent.
+    if (id === 'exchange') { if (on) { draft.wasAuto = draft.exchangeAuto; draft.exchangeAuto = false; draft.exchangeUSD = +b.dataset.amt; } else if (draft.wasAuto) draft.exchangeAuto = true; }
+    commit(); const n = $(`[data-act=job][data-v="${CSS.escape(id)}"]`); n.focus({ preventScroll: true }); if (on) $('.tick', n).classList.add('pop'); },
   close: b => dismiss(b.closest('dialog')),
   yes: () => { answer?.(true); answer = null; close($('#ask')); }, no: () => dismiss($('#ask')),
   undo: () => { undo?.(); $('#toast').hidePopover(); },
@@ -476,12 +533,12 @@ const acts = {
   savespend: b => {
     const amt = num($('#e-amt').value); if (!amt) return toast('Enter an amount');
     edit(); const inUSD = $('[name=e-cur]:checked').value === 'USD';
-    const e = { name: $('#e-name').value.trim(), amount: Math.round((inUSD ? amt * calc(draft).rate : amt) * 100) / 100 };
+    const e = { name: $('#e-name').value.trim(), amount: Math.round((inUSD ? amt * calc(draft).rate : amt) * 100) / 100, from: $('[name=e-from]:checked').value };
     draft.extras = [...(draft.extras || [])]; if (b.dataset.i === '') draft.extras.push(e); else draft.extras[+b.dataset.i] = e;
     commit(); close(); toast(b.dataset.i === '' ? 'Expense added' : 'Expense saved');
   },
   delspend: b => { edit(); const k = key, was = structuredClone(draft); draft.extras.splice(+b.dataset.i, 1); commit(); close(); toast('Expense deleted', () => commit(was, k)); },
-  cash: () => { edit(); draft.float ||= {}; open(sheet, { title: 'Cash on hand', note: 'Added to what you have left to spend.', body: `<div class="list">${field('MVR cash', 'float.mvr', { cur: 'MVR' })}${field('USD cash', 'float.usd')}</div>`, foot: '<button class="btn main" data-act="savecash">Save cash</button>' }); },
+  cash: () => { edit(); draft.float ||= {}; open(sheet, { title: 'Cash on hand', note: 'The cash you started with. Expenses paid in cash come off it.', body: `<div class="list">${field('MVR cash', 'float.mvr', { cur: 'MVR' })}${field('USD cash', 'float.usd')}</div>`, foot: '<button class="btn main" data-act="savecash">Save cash</button>' }); },
   savecash: () => { commit(); close(); toast('Cash saved'); },
 
   rec: b => recSheet(b.dataset.i === undefined ? null : +b.dataset.i),
@@ -539,10 +596,11 @@ const gate = $('#gate');
 function lock(note = '') { if (sheet.open) sheet.close(); gate.hidden = false; document.body.classList.add('locked'); $('#gate-msg').textContent = note; }
 function start() {
   gate.hidden = true; document.body.classList.remove('locked');
+  if (!wandered) key = period(data, today());
   persist(); render(); say('');
   if (Object.keys(data).length) maybeAsk();
   pull().then(found => {
-    if (found) render(false);
+    if (found) { if (!wandered && !sheet.open) key = period(data, today()); render(false); }
     say('Synced'); maybeAsk();
     // Also uploads this phone's months when the cloud has none yet.
     if (recall('mm_unsynced', false) || (!found && keys().length)) send();

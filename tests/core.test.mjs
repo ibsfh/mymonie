@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calc, migrateMonth, migrateAll, newMonth, mergeMonths, todos, readPayslip, enoughForMVR, DEFAULT_LIST } from '../core.js';
+import { calc, migrateMonth, migrateAll, newMonth, mergeMonths, todos, readPayslip, enoughForMVR, DEFAULT_LIST, balances, setBalance, money, period, moved } from '../core.js';
 
 // The calculation from MyMonie 7.0, copied unchanged.
 const RATE = 15.42;
@@ -68,10 +68,56 @@ test('typed exchange amount is respected but capped', () => {
   m.exchangeUSD = enoughForMVR(m); assert.ok(calc(m).netMVR >= 0 && calc(m).netMVR < RATE);
 });
 
-test('a tick clears when its amount changes', () => {
+test('ticks: a raised amount asks only for the difference', () => {
   const m = plan(); m.done = { mom: 400 };
-  assert.equal(todos(m).find(t => t.id === 'mom').done, true);
-  m.deduct.mom = 450; assert.equal(todos(m).find(t => t.id === 'mom').done, false);
+  const mom = () => todos(m).find(t => t.id === 'mom');
+  assert.equal(mom().done, true);
+  m.deduct.mom = 450; assert.equal(mom().done, false); assert.equal(mom().left, 50);
+  m.deduct.mom = 300; assert.equal(mom().done, true);
+});
+
+const near = (a, b) => assert.ok(Math.abs(a - b) < 0.011, `${a} vs ${b}`);
+test('balances follow the ticks, and unticking restores them', () => {
+  const m = plan(), d = { '2026-12': m }, now = () => balances(d, '2026-12');
+  assert.equal(now().bmlusd, null);
+  for (const [a, v] of [['bmlusd', 2900], ['bmlmvr', 1000], ['mibusd', 5], ['mibmvr', 0]]) setBalance(d, '2026-12', m, a, v);
+  assert.deepEqual(now(), { bmlusd: 2900, bmlmvr: 1000, mibusd: 5, mibmvr: 0 });
+  m.done.paypal = 20; assert.equal(now().bmlusd, 2880); assert.equal(now().mibusd, 25);
+  m.done['sub:c'] = 20; assert.equal(now().mibusd, 5);
+  m.done.exchange = 2240; near(now().bmlmvr, 1000 + 2240 * RATE);
+  m.done['sub:n'] = 70; near(now().bmlmvr, 1000 + 2170 * RATE);
+  m.done['sub:i'] = 3; near(now().bmlusd, 640); // iCloud comes off the gift card, not an account
+  m.extras.push({ amount: 100, from: 'mibmvr' }, { amount: 50, from: 'cash' }); assert.equal(now().mibmvr, -100);
+  m.done = {}; m.extras = []; assert.deepEqual(now(), { bmlusd: 2900, bmlmvr: 1000, mibusd: 5, mibmvr: 0 });
+});
+
+test('left after everything does not change as items are ticked', () => {
+  const m = plan(), d = { '2026-12': m };
+  for (const a of ['bmlusd', 'bmlmvr', 'mibusd', 'mibmvr']) setBalance(d, '2026-12', m, a, 3000);
+  const before = money(d, '2026-12', m);
+  for (const t of todos(m)) m.done[t.id] = t.amount;
+  const after = money(d, '2026-12', m);
+  near(before.leftMVR, after.leftMVR); near(before.leftUSD, after.leftUSD);
+  near(after.after.bmlusd, 3000 - 585 - 2240 + 0); near(after.after.mibusd, 3100);
+  assert.deepEqual(after.now, after.after);
+});
+
+test('a correction sets the balance exactly, and it carries into next month', () => {
+  const m = plan(), d = { '2026-12': m };
+  setBalance(d, '2026-12', m, 'bmlusd', 500); m.done.mom = 400; setBalance(d, '2026-12', m, 'bmlusd', 90);
+  assert.equal(balances(d, '2026-12').bmlusd, 90);
+  const n = newMonth(m, []); n.income = { salary: 1000, pension: 0 }; d['2027-01'] = n;
+  assert.equal(balances(d, '2027-01').bmlusd, 1090); assert.equal(balances(d, '2026-12').bmlusd, 90);
+  setBalance(d, '2027-01', n, 'bmlusd', 1000); assert.equal(balances(d, '2027-01').bmlusd, 1000);
+  assert.equal(balances(d, '2026-11').bmlusd, null);
+});
+
+test('the month stays until the next salary is added', () => {
+  const m = plan(), d = { '2026-12': m };
+  assert.equal(period(d, '2026-12'), '2026-12'); assert.equal(period(d, '2027-01'), '2026-12');
+  d['2027-01'] = newMonth(m, []); assert.equal(period(d, '2027-01'), '2026-12');
+  d['2027-01'].income = { salary: 1 }; assert.equal(period(d, '2027-01'), '2027-01'); assert.equal(period(d, '2026-12'), '2026-12');
+  assert.equal(period({}, '2026-12'), '2026-12');
 });
 
 test('merge keeps the newest copy of each month', () => {
