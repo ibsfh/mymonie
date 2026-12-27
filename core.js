@@ -7,9 +7,19 @@ export const PENSION_RATE = 0.07;
 export const METHODS = {
   paypal:  { name: 'PayPal',          usd: true },
   apple:   { name: 'Apple gift card', usd: true },
-  usdcard: { name: 'USD card',        usd: true },
-  mvr:     { name: 'MVR card',        usd: false },
+  usdcard: { name: 'BML USD',         usd: true },
+  mvr:     { name: 'BML MVR',         usd: false },
+  mibmvr:  { name: 'MIB MVR',         usd: false },
 };
+
+export const ACCOUNTS = {
+  bmlusd: { name: 'BML USD', cur: 'USD' },
+  bmlmvr: { name: 'BML MVR', cur: 'MVR' },
+  mibusd: { name: 'MIB USD', cur: 'USD' }, // Linked to PayPal
+  mibmvr: { name: 'MIB MVR', cur: 'MVR' },
+};
+// The account each way of paying is taken from. Apple comes off the gift card.
+const PAID_FROM = { paypal: 'mibusd', usdcard: 'bmlusd', mvr: 'bmlmvr', mibmvr: 'mibmvr', apple: null };
 
 export const DEFAULT_LIST = [
   { id: 'gemini',   name: 'Gemini',   amount: 20, icon: '🔮', bg: '#fff8e8' },
@@ -52,7 +62,7 @@ export function calc(m) {
 
   const received = exchange * rate;
   const loan = num(ded.loanMVR);
-  const mvrSubs = by('mvr') * rate;
+  const mvrSubs = (by('mvr') + by('mibmvr')) * rate;
   const extras = sum(m.extras || [], e => num(e.amount));
   const mvrOut = loan + mvrSubs + extras;
   const netMVR = received - mvrOut;
@@ -102,7 +112,7 @@ export function newMonth(prev, list) {
   return {
     v: 2, planned: false, done: {}, extras: [], float: {}, income: {},
     subs: list.map(({ id, name, icon, amount, method }) => ({ id, name, icon, amount, method })),
-    deduct: { mom: d.mom ?? 400, room: d.room ?? 40, savings: d.savings ?? 0, giftCard: d.giftCard ?? 0, loanMVR: d.loanMVR ?? 907 },
+    deduct: { mom: d.mom ?? 400, room: d.room ?? 40, savings: d.savings ?? 0, giftCard: d.giftCard ?? 0, loanMVR: d.loanMVR ?? 907, loanFrom: d.loanFrom || 'bmlmvr' },
     rate: num(prev?.rate) || DEFAULT_RATE, exchangeAuto: true, exchangeUSD: 0,
   };
 }
@@ -114,16 +124,89 @@ export function mergeMonths(local, cloud) {
   return out;
 }
 
+// Everything to pay or move this month. `paid` is what has already gone out, `left` what has not.
 export function todos(m) {
   const r = calc(m), list = [];
-  const add = (id, text, amount) => { if (amount > 0.004) list.push({ id, text, amount: cents(amount), done: m.done?.[id] === cents(amount) }); };
-  add('exchange', 'Send to sister for exchange', r.exchange);
-  add('paypal', 'Move to PayPal bank', r.paypal);
-  add('apple', 'Buy Apple gift card', r.apple);
-  add('mom', 'Send to Mom', r.mom);
-  add('room', 'Pay for room clean', r.room);
-  add('savings', 'Put into savings', r.savings);
+  const add = (id, text, amount, from, to = null, cur = 'USD', sub = false) => {
+    const paid = num(m.done?.[id]);
+    if (amount < 0.005 && !paid) return;
+    const left = Math.max(cents(amount - paid), 0);
+    list.push({ id, text, amount: cents(amount), paid, left, done: left === 0, from, to, cur, sub });
+  };
+  add('exchange', 'Send to sister for exchange', r.exchange, 'bmlusd', 'bmlmvr');
+  add('paypal', 'Move to PayPal bank', r.paypal, 'bmlusd', 'mibusd');
+  add('apple', 'Buy Apple gift card', r.apple, 'bmlusd');
+  add('mom', 'Send to Mom', r.mom, 'bmlusd');
+  add('room', 'Pay for room clean', r.room, 'bmlusd');
+  add('savings', 'Move to savings', r.savings, 'bmlusd', 'mibusd');
+  add('loan', 'Pay loan', r.loan, m.deduct?.loanFrom || 'bmlmvr', null, 'MVR');
+  for (const s of m.subs || []) if (!s.off) add('sub:' + s.id, s.name, num(s.amount), PAID_FROM[s.method], null, 'USD', true);
   return list;
+}
+
+// A job's amount in the currency of the account it is paid from.
+export function asPaid(job, n, rate) {
+  const cur = job.from ? ACCOUNTS[job.from].cur : job.cur;
+  return { cur, n: cur === 'MVR' && job.cur === 'USD' ? n * rate : n };
+}
+const none = () => ({ bmlusd: 0, bmlmvr: 0, mibusd: 0, mibmvr: 0 });
+function move(sums, job, amount, rate) {
+  const inCur = a => amount * (ACCOUNTS[a].cur === 'MVR' && job.cur === 'USD' ? rate : 1);
+  if (job.from) sums[job.from] -= inCur(job.from);
+  if (job.to) sums[job.to] += inCur(job.to);
+}
+// What has really happened this month: salary in, ticked items, expenses.
+export function moved(m) {
+  const r = calc(m), sums = none();
+  sums.bmlusd += Math.max(r.income, 0);
+  for (const j of todos(m)) move(sums, j, j.paid, r.rate);
+  for (const e of m.extras || []) if (e.from !== 'cash') sums[e.from || 'bmlmvr'] -= num(e.amount);
+  return sums;
+}
+// What is still to happen.
+export function waiting(m) {
+  const r = calc(m), sums = none();
+  for (const j of todos(m)) move(sums, j, j.left, r.rate);
+  return sums;
+}
+
+const live = data => Object.keys(data).filter(k => !data[k].del).sort();
+// Balances carry over from month to month. An account is null until its balance is first entered.
+export function balances(data, key) {
+  const out = {};
+  for (const a in ACCOUNTS) {
+    let b = null;
+    for (const k of live(data)) {
+      if (k > key) break;
+      const adj = data[k].adj?.[a];
+      if (b === null && adj == null) continue;
+      b = (b ?? 0) + moved(data[k])[a] + (adj ?? 0);
+    }
+    out[a] = b === null ? null : cents(b);
+  }
+  return out;
+}
+// Makes an account show exactly what the bank shows now. Changes only the correction, never the month's figures.
+export function setBalance(data, key, m, account, shown) {
+  const now = balances({ ...data, [key]: m }, key)[account];
+  const before = now === null ? moved(m)[account] : now - (m.adj?.[account] ?? 0);
+  m.adj = { ...m.adj, [account]: shown - before };
+}
+// Balances now, after everything is paid, and the total left to spend.
+export function money(data, key, m) {
+  const now = balances({ ...data, [key]: m }, key), w = waiting(m), r = calc(m), after = {};
+  for (const a in ACCOUNTS) after[a] = now[a] === null ? null : cents(now[a] + w[a]);
+  const cash = num(m.float?.mvr) - sum((m.extras || []).filter(e => e.from === 'cash'), e => num(e.amount));
+  return {
+    now, after,
+    leftMVR: after.bmlmvr === null ? r.spendMVR : after.bmlmvr + (after.mibmvr ?? 0) + cash,
+    leftUSD: after.bmlusd === null ? r.spendUSD : after.bmlusd + (after.mibusd ?? 0) + num(m.float?.usd),
+  };
+}
+
+// A salary lasts until the next one is added, whatever the calendar says.
+export function period(data, today) {
+  return live(data).filter(k => k <= today && calc(data[k]).income > 0).pop() || today;
 }
 
 // Turns what the scanner read into income fields in USD.

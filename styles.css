@@ -93,6 +93,7 @@ button.row:active{background:var(--well)}
 [aria-pressed=true]>.tick{background:var(--good);border-color:var(--good);color:var(--panel)}
 [aria-pressed=true]>.tick svg{stroke-dashoffset:0}
 .pop{animation:pop .5s var(--spring)}@keyframes pop{from{scale:.6}}
+[aria-pressed=true] .t small{display:inline-block;width:100%}
 [aria-pressed=true] .t{color:var(--soft);text-decoration:line-through}
 .empty{background:var(--panel);border-radius:26px;padding:28px 22px;text-align:center}
 .empty svg{width:34px;height:34px;margin-bottom:10px}.empty p{color:var(--soft);margin:6px auto 0;max-width:34ch}
@@ -135,7 +136,10 @@ details[open] .more{animation:arrive .35s var(--out)}.more{border-top:1px solid 
 .sub{background:var(--panel);border-radius:22px;padding:12px 14px;transition:opacity .25s}
 .sub.off>:not(:first-child),.sub.off .money{opacity:.35;pointer-events:none}
 .sub .line{display:flex;align-items:center;gap:10px}.sub .line .t{flex:1;font-weight:600;min-width:0;overflow-wrap:anywhere}
-.seg{display:grid;grid-template-columns:.8fr 1.25fr .9fr .95fr;gap:4px;margin-top:10px}
+.seg{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-top:10px}
+.seg label{grid-column:span 2}.seg label:nth-child(n+4){grid-column:span 3}
+.seg.two,.seg.three{margin:0;grid-template-columns:1fr 1fr}.seg.three{grid-template-columns:repeat(3,1fr)}.seg:is(.two,.three) label{grid-column:auto}
+.field .seg.two{width:172px}
 .seg label{position:relative}.seg input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
 .seg span{display:grid;place-items:center;min-height:40px;border-radius:12px;font-size:13px;font-weight:600;background:light-dark(#eef0f2,#25282c);color:var(--soft);transition:background .2s,color .2s;text-align:center;line-height:1.1;letter-spacing:-.01em}
 .seg input:checked+span{background:var(--solid);color:var(--on-solid)}.seg input:focus-visible+span{outline:2px solid var(--ink);outline-offset:2px}
@@ -147,6 +151,9 @@ details[open] .more{animation:arrive .35s var(--out)}.more{border-top:1px solid 
 .sum{text-align:center;padding:8px 0 4px}.sum .big{font-size:46px}
 .sum input{width:100%;border:0;background:none;outline:0;text-align:center;font-size:52px;font-weight:600;letter-spacing:-.045em;height:64px;color:inherit}
 .msg{border-radius:16px;padding:12px 14px;background:var(--panel);font-size:15px}
+.next{display:flex;width:100%;justify-content:space-between;align-items:center;min-height:52px;padding:0 18px;border-radius:26px;text-align:left;margin-bottom:10px}
+.msg.next b{font-weight:650}button.msg{text-decoration:none!important}
+.money.wide input{width:104px}
 .msg.warn{box-shadow:inset 0 0 0 1.5px var(--bad)}.msg button{font-weight:650;text-decoration:underline;text-underline-offset:3px;min-height:32px}
 .scan{position:relative;height:210px;border-radius:22px;background:var(--panel);display:grid;place-items:center;overflow:hidden}
 .scan svg{width:84px;height:84px;stroke-width:.9;color:var(--soft)}
@@ -154,5 +161,4 @@ details[open] .more{animation:arrive .35s var(--out)}.more{border-top:1px solid 
 @keyframes scan{from{top:-70px}to{top:210px}}
 .toast{position:fixed;inset:auto auto calc(env(safe-area-inset-bottom) + 96px) 50%;translate:-50%;border:0;border-radius:22px;padding:11px 18px;background:var(--solid);color:var(--on-solid);font-weight:600;font-size:15px;width:max-content;max-width:calc(100vw - 32px);animation:arrive .35s var(--out)}
 .toast button{text-decoration:underline;text-underline-offset:3px;margin-left:12px;min-height:28px}
-@media (max-width:350px){.seg{grid-template-columns:1fr 1fr}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}.scan::after{animation:none;top:70px}}
