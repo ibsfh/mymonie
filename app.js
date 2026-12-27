@@ -1,9 +1,6 @@
 import { calc, METHODS, DEFAULT_LIST, num, enoughForMVR, migrateAll, newMonth, mergeMonths, todos, readPayslip } from './core.js';
+import { db, userId, signIn, signOut } from './auth.js';
 
-const SUPABASE_URL = 'https://srefzcfejhytvpsmrwom.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNyZWZ6Y2Zlamh5dHZwc21yd29tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkzNjM2OTksImV4cCI6MjA5NDkzOTY5OX0.SIplK1qUnnP-uNs8ZZIcWLUxd3VUV80j2FTIgWDk8ao';
-const USER_ID = 'sifaah';
-const AUTH = { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY };
 // Tried in order: Google retires model names over time.
 const MODELS = ['gemini-3.5-flash', 'gemini-2.5-flash'];
 
@@ -43,7 +40,7 @@ function commit(m = draft, k = key) {
 let timer, busy = false, again = false;
 const say = t => { $('#sync').textContent = t; };
 async function pull() {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/mymonie?user_id=eq.${USER_ID}&select=*`, { headers: AUTH });
+  const res = await db(`mymonie?user_id=eq.${userId()}&select=*`);
   if (!res.ok) throw new Error('Cloud returned ' + res.status);
   const row = (await res.json())[0];
   if (!row) return false;
@@ -55,17 +52,17 @@ async function pull() {
   persist();
   return true;
 }
-function push() { clearTimeout(timer); say('Saving'); timer = setTimeout(send, 700); }
+function push() { clearTimeout(timer); store('mm_unsynced', true); say('Saving'); timer = setTimeout(send, 700); }
 async function send() {
   if (busy) { again = true; return; }
   busy = true;
   try {
     await pull(); // Merge first, so another device's months are never overwritten.
     const sent = JSON.stringify(list);
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/mymonie`, {
+    const res = await db('mymonie?on_conflict=user_id', {
       method: 'POST',
-      headers: { ...AUTH, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ user_id: USER_ID, data: JSON.stringify(data), post_fixed: sent, updated_at: new Date().toISOString() }),
+      headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ user_id: userId(), data: JSON.stringify(data), post_fixed: sent, updated_at: new Date().toISOString() }),
     });
     if (!res.ok) throw new Error('Cloud returned ' + res.status);
     if (sent === JSON.stringify(list)) { listEdited = false; store('mm_list_edited', false); }
@@ -74,7 +71,7 @@ async function send() {
   busy = false;
   if (again) { again = false; send(); }
 }
-addEventListener('online', () => recall('mm_unsynced', false) && send());
+addEventListener('online', () => userId() && recall('mm_unsynced', false) && send());
 
 // ── Animated numbers: only the characters that changed blur in ──
 function digits(el, text, unit = '') {
@@ -211,8 +208,9 @@ const settings = () => `
   <section><div class="head"><h2>Every month</h2><button data-act="rec">Add</button></div><div class="list">${list.map((e, i) => `<button class="row" data-act="rec" data-i="${i}"><span aria-hidden="true">${esc(e.icon || '💳')}</span><span class="t">${esc(e.name)}<small>${METHODS[e.method]?.name || ''}</small></span><span class="v">${usd(num(e.amount))}</span></button>`).join('')}</div></section>
   <section><div class="head"><h2>Payslip and receipt reading</h2></div><div class="list" style="padding:14px"><label for="apikey" class="small soft">Gemini API key</label><input class="text" id="apikey" type="password" autocomplete="off" placeholder="AIza…" value="${esc(localStorage.getItem('mm_apikey') || '')}"><p class="small soft" style="margin-top:8px">Files you scan are sent to Google to be read. MyMonie keeps the figures, never the file.</p></div></section>
   <section><div class="head"><h2>Backup</h2></div><div class="list">${link('Sync now', 'sync')}${link('Export backup', 'export')}${link('Export spreadsheet', 'csv')}${link('Import backup', 'import')}</div></section>
+  <section><div class="head"><h2>Account</h2></div><div class="list">${link('Sign out', 'signout')}</div></section>
   <section><div class="head"><h2>Delete</h2></div><div class="list">${link(`Clear ${label(key)}`, 'clear', '', 'bad')}${link('Clear all months', 'clearall', '', 'bad')}</div></section>
-  <p class="small soft" style="text-align:center;margin-top:24px">MyMonie 8.0</p>`;
+  <p class="small soft" style="text-align:center;margin-top:24px">MyMonie 8.1</p>`;
 
 // ── Render ──
 function render(move = true) {
@@ -503,6 +501,13 @@ const acts = {
   csv: () => saveFile([['Month', 'Income USD', 'PayPal USD', 'Apple USD', 'USD card', 'Mom USD', 'Room USD', 'Savings USD', 'Exchanged USD', 'Received MVR', 'Loan MVR', 'Other MVR', 'Left MVR', 'Kept USD'],
     ...keys().map(k => { const r = calc(data[k]); return [k, ...[r.income, r.paypal, r.apple, r.usdcard, r.mom, r.room, r.savings, r.exchange, r.received, r.loan, r.mvrSubs + r.extras, r.netMVR, r.kept].map(n => n.toFixed(2))]; })].map(r => r.join(',')).join('\n'), 'text/csv', 'csv'),
   import: () => $('#pick-backup').click(),
+  signout: async () => {
+    const risky = recall('mm_unsynced', false);
+    if (!await ask('Sign out?', risky ? 'Some changes are not in the cloud yet and will be lost. Connect to the internet and tap Sync now first.' : 'Your months are removed from this phone and stay safe in the cloud.', 'Sign out')) return;
+    clearTimeout(timer); signOut();
+    for (const k of Object.keys(localStorage)) if (k.startsWith('mm_') && k !== 'mm_apikey') localStorage.removeItem(k);
+    location.reload();
+  },
   clear: async () => {
     const k = key, was = data[k]; if (!was || was.del) return toast('This month is already empty');
     if (!await ask(`Clear ${label(k)}?`, 'It is removed here and in the cloud.', 'Clear month')) return;
@@ -530,6 +535,25 @@ document.addEventListener('input', e => {
 });
 
 // ── Start ──
-persist(); render(); maybeAsk();
-say('');
-pull().then(found => { if (found) render(false); say(recall('mm_unsynced', false) ? '' : 'Synced'); maybeAsk(); if (recall('mm_unsynced', false)) send(); }).catch(() => say('Offline, saved on this phone'));
+const gate = $('#gate');
+function lock(note = '') { if (sheet.open) sheet.close(); gate.hidden = false; document.body.classList.add('locked'); $('#gate-msg').textContent = note; }
+function start() {
+  gate.hidden = true; document.body.classList.remove('locked');
+  persist(); render(); say('');
+  if (Object.keys(data).length) maybeAsk();
+  pull().then(found => {
+    if (found) render(false);
+    say('Synced'); maybeAsk();
+    // Also uploads this phone's months when the cloud has none yet.
+    if (recall('mm_unsynced', false) || (!found && keys().length)) send();
+  }).catch(() => userId() && say('Offline, saved on this phone'));
+}
+gate.onsubmit = async e => {
+  e.preventDefault();
+  const b = $('button', gate); b.disabled = true; b.textContent = 'Signing in'; $('#gate-msg').textContent = '';
+  try { await signIn($('#email').value.trim(), $('#password').value); $('#password').value = ''; start(); }
+  catch (err) { $('#gate-msg').textContent = err.message; }
+  b.disabled = false; b.textContent = 'Sign in';
+};
+addEventListener('signedout', () => lock('Please sign in again. Your changes are still on this phone.'));
+userId() ? start() : lock();
