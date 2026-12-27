@@ -17,7 +17,17 @@
 <link rel="stylesheet" href="styles.css">
 <title>MyMonie</title>
 </head>
-<body>
+<body class="locked">
+<form id="gate" class="gate" hidden>
+  <img src="icon.png" alt="" width="76" height="76">
+  <h1>Sign in to MyMonie</h1>
+  <label for="email">Email</label>
+  <input class="text" id="email" type="email" autocomplete="username" autocapitalize="none" required>
+  <label for="password">Password</label>
+  <input class="text" id="password" type="password" autocomplete="current-password" required>
+  <p id="gate-msg" class="bad" role="alert"></p>
+  <button class="btn main">Sign in</button>
+</form>
 <header class="top">
   <button class="round" data-act="month" data-v="-1" aria-label="Previous month"><svg><use href="#i-left"/></svg></button>
   <div class="month"><h1 id="month"></h1><p id="sync" role="status"></p></div>
